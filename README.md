@@ -1,71 +1,32 @@
-# Transaction Risk Monitoring | SQL & Python
+# Multi-channel Transaction Risk Monitoring | SQL & Python
 
-This portfolio project simulates a bank's daily transaction-monitoring workflow. It generates a fixed dataset of **10,000 synthetic transactions**, reloads that CSV into SQLite and scores every transaction, groups unusual activity into daily cases, ranks them against a review-capacity limit, and backtests the results against a previous-transaction baseline.
+Investigate 10,000 simulated transactions across Mobile Banking (3,261), Internet Banking (1,173), e-commerce (1,985), POS (1,516), iPOS (1,133) and ATM (932). Cards and QR are payment instruments. iPOS represents an in-store acceptance terminal. Digital transfers have beneficiaries, purchases have merchants, and physical transactions have terminals. Customer device and IP fields are blank at physical terminals.
 
-## Results
+**[Download the dataset and offline investigation workspace](examples/dataset.zip)**. Extract the archive and open `investigations.html` in a browser. Select a case to inspect the customer timeline, previous average amount, payee history and prior transactions linked by device or beneficiary. Record a disposition and rationale to reveal the simulated case label. Notes are saved in that browser when local storage is available.
 
-Seed 42, 30-day holdout, 12 cases per day. Both methods use the same transactions, labels and queue rules, with thresholds selected separately on the calibration period.
+## Three investigations from the default run
 
-| Holdout result | Previous-transaction baseline | Behavioral rules |
-|---|---:|---:|
-| Candidate cases | 601 | 536 |
-| Assigned within capacity | 360 | 356 |
-| Simulated risk cases detected | 68 | 79 |
-| Precision | 18.89% | 22.19% |
-| Recall | 64.15% | 74.53% |
+| Representative transaction | Evidence visible to the reviewer | Suggested disposition |
+|---|---|---|
+| #1111, customer 365 | VND 25,000 online, VND 40,000 at iPOS, then a VND 4 million ATM withdrawal within nine minutes. The customer's five prior transactions averaged VND 593,477. | Escalate for cardholder verification. |
+| #6954, customer 443 | VND 629,180 mobile transfer. Customer 118 had used both the same device and the same beneficiary 28 minutes earlier. | Investigate the link across accounts. |
+| #1479, customer 337 | VND 15.35 million on Mobile triggered four signals. A prior local POS purchase was VND 16.31 million. Only six historical transactions were available. | Verify the new digital activity before drawing a conclusion. |
 
-The behavioral rules detected **29 of 29 rapid-abuse cases** and **27 of 33 shared-device cases**. The baseline performed better on account takeover, detecting **29 of 29** versus **22 of 29**. With a six-case daily cap and a separately calibrated threshold, the behavioral rules assigned 174 cases and detected 73 (41.95% precision, 68.87% recall).
+## Detection and review
 
-## Run the project
+SQL computes all scores against strictly earlier events, with transaction ID breaking timestamp ties. A 30-day customer history provides device, IP, city and channel novelty (2, 1, 2 and 1 points) and amount outliers (3 points, at least four times historical average and VND 3 million). These rules require five prior events. Other signals include three events within 10 minutes totaling VND 3.5 million (4), shared device in 24 hours (4), a common transfer beneficiary across customers in 24 hours (4), and an ATM withdrawal of at least VND 3 million within 20 minutes of a purchase of VND 100,000 or less (6).
 
-Use Python 3.10+ with SQLite 3.30+. No third-party libraries are required.
+The investigation workspace covers all 90 days. A fixed five-point cutoff yields 185 customer-day cases, each represented by its highest scoring transaction. Reviewers can examine subsequent events through the end of the case day. Labels describe simulated customer-day episodes.
+
+The separate capacity backtest uses 30 days for history, 30 for threshold selection and 30 for evaluation. With 12 review slots per day it assigned 221 cases and detected 95 of 130 simulated episodes (42.99% precision, 73.08% recall). It caught all 36 card-testing/cash-out episodes and missed all 20 low-signal episodes in this holdout. Repeated scripted scenarios limit how well these results generalize.
+
+## Reproduce
+
+Python 3.10+ and SQLite 3.30+. Run from the repository root.
 
 ```bash
 python run.py
-python run.py --capacity 6 --out output/capacity-6
 python -m unittest -v
 ```
 
-The default seed reproduces the [10,000-transaction dataset](examples/dataset.zip). The scored CSV contains the same 10,000 transaction IDs and includes history, calibration, and holdout periods. The investigation queue and reported metrics cover the holdout only.
-
-Open **output/dashboard.html** in a browser. Filter by UTC date, customer ID, or queue status. A [one-day dashboard preview](examples/dashboard.html) can be downloaded from GitHub and opened locally. The [sample case queue](examples/case_queue_sample.csv) can be viewed directly in GitHub.
-
-## Rules and evidence
-
-| Signal | Condition | Points |
-|---|---|---:|
-| New device | Absent from the customer's prior 30 days | 2 |
-| New IP | Absent from the customer's prior 30 days | 1 |
-| New city | Absent from the customer's prior 30 days | 2 |
-| New channel | Absent from the customer's prior 30 days | 1 |
-| Amount outlier | At least 4× the prior 30-day average and VND 3 million | 3 |
-| Burst | At least two preceding events within 10 minutes and VND 3.5 million including the current event | 4 |
-| Shared device | A different customer used the same device during the prior 24 hours | 4 |
-
-Novelty and amount rules require five historical observations. All lookbacks use only events earlier in the ordered pair `(timestamp, transaction_id)`. The baseline uses `LAG` to compare with the preceding transaction and adds points for a five-minute repeat or a VND 10 million payment.
-
-The queue keeps one case per customer per UTC day with `ROW_NUMBER()`. Its representative transaction has the highest score among that day's candidates, with earliest transaction first on ties. A second `ROW_NUMBER()` ranks those cases across customers and records overflow beyond the review capacity. This is an end-of-day batch queue.
-
-## How the backtest works
-
-- Days 1–30 provide history, days 31–60 select the score threshold, and days 61–90 measure holdout performance.
-- Calibration chooses the threshold that detects the most simulated cases within capacity, breaking ties with fewer reviews and then a higher threshold.
-- Labels identify customer-day episodes, so several transactions in the same burst count once. Labels are used in calibration and reporting only. Legitimate large payments, travel, device changes and repeated payments can generate alerts.
-- A hit means the assigned customer-day matches a simulated episode. The representative transaction may be another event that day. These results apply to the synthetic backtest. They do not establish expected performance on bank data.
-
-## Files
-
-| Path | Purpose |
-|---|---|
-| `simulator.py` | Seeded population, transaction patterns and simulated episode labels |
-| `sql/history.sql` | Customer lookbacks and burst aggregates |
-| `sql/monitor.sql` | Signal scoring and previous-transaction benchmark |
-| `sql/queue.sql` | Daily case grouping, queue ranking and capacity |
-| `output/transactions.csv` | Source dataset reloaded into SQLite for monitoring |
-| `output/scored_transactions.csv` | All 10,000 transaction IDs with risk scores and individual flags |
-| `output/simulation_labels.csv` | Separate scenario labels for calibration and evaluation |
-| `output/cases.csv` | Ranked cases, assignment status and reason codes |
-| `output/evidence.csv` | Feature values for each assigned case's representative transaction |
-| `output/summary.json` | Calibration sweep, holdout metrics, and per-scenario results |
-
-Transaction and customer identifiers are generated. IP addresses are from documentation ranges.
+`simulator.py` generates the CSV and separate scenario labels. `run.py` reloads that CSV into SQLite. The queries in `sql/` calculate historical features, score every record and rank the holdout queue. `investigations.py` assembles the full-period case evidence and embeds it in `review.html`. Generated files are in `output/`. Join `transactions.csv` to `scored_transactions.csv` by transaction ID. Open `investigations.html` for case review and `dashboard.html` for the capacity backtest.

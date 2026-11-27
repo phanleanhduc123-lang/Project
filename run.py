@@ -8,14 +8,16 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from investigations import export_investigations
 from dashboard import render_dashboard
 from simulator import BASE_TS, CALIBRATION_END, DAY, END, TRANSACTION_COUNT, WARMUP_END, simulate
 
 ROOT = Path(__file__).resolve().parent
 TRANSACTION_COLUMNS = ("transaction_id", "customer_id", "ts", "amount_vnd",
-                       "device", "ip", "city", "channel")
+                       "device", "ip", "city", "channel", "instrument", "operation",
+                       "beneficiary", "merchant", "terminal")
 RULES = ("new_device", "new_ip", "new_city", "new_channel",
-         "amount_outlier", "burst", "shared_device")
+         "amount_outlier", "burst", "shared_device", "cross_channel_cashout", "linked_beneficiary")
 
 
 def read_sql(name):
@@ -28,13 +30,14 @@ def build_scores(connection, transactions):
         CREATE TABLE transactions (
             transaction_id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL,
             ts INTEGER NOT NULL, amount_vnd INTEGER NOT NULL, device TEXT NOT NULL,
-            ip TEXT NOT NULL, city TEXT NOT NULL, channel TEXT NOT NULL
+            ip TEXT NOT NULL, city TEXT NOT NULL, channel TEXT NOT NULL, instrument TEXT, operation TEXT, beneficiary TEXT, merchant TEXT, terminal TEXT
         );
         CREATE INDEX customer_time ON transactions(customer_id, ts, transaction_id);
+        CREATE INDEX beneficiary_time ON transactions(beneficiary, ts);
         CREATE INDEX device_time ON transactions(device, ts, transaction_id);
     """)
-    connection.executemany("INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                           transactions)
+    connection.executemany("INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (tuple(row) + ("",) * (13 - len(row)) for row in transactions))
     connection.executescript(read_sql("history.sql"))
     connection.execute("CREATE TEMP TABLE scored AS " + read_sql("monitor.sql"))
     connection.execute("CREATE INDEX scored_time ON scored(ts)")
@@ -69,7 +72,7 @@ def evaluate(cases, labels, start, end):
 
 
 def calibrate(connection, labels, capacity, baseline=False):
-    max_score = 10 if baseline else 17
+    max_score = 10 if baseline else 27
     runs = []
     for threshold in range(1, max_score + 1):
         cases = queue(connection, WARMUP_END, CALIBRATION_END, threshold, capacity, baseline)
@@ -141,7 +144,7 @@ def main():
         scored = connection.execute("""
             SELECT transaction_id, customer_id, ts, amount_vnd, risk_score,
                    new_device, new_ip, new_city, new_channel, amount_outlier,
-                   burst, shared_device, baseline_score
+                   burst, shared_device, cross_channel_cashout, linked_beneficiary, channel, baseline_score
             FROM scored ORDER BY transaction_id
         """)
         write_csv(args.out / "scored_transactions.csv",
@@ -164,6 +167,7 @@ def main():
                 queue(connection, CALIBRATION_END, END, threshold, len(transactions)),
                 labels, CALIBRATION_END, END),
         }
+        export_investigations(connection, labels, args.out, args.seed, RULES, write_csv)
         export_cases(connection, cases, args.out)
     (args.out / "dashboard.html").write_text(render_dashboard(cases, summary), encoding="utf-8")
     result = json.dumps(summary, indent=2) + "\n"

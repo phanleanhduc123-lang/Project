@@ -26,6 +26,6 @@ queue AS (
 )
 SELECT day, customer_id, transaction_id, ts, amount_vnd, case_score AS risk_score,
        scored_events, queue_rank, queue_rank <= :capacity AS assigned,
-       new_device, new_ip, new_city, new_channel, amount_outlier, burst, shared_device
+       new_device, new_ip, new_city, new_channel, amount_outlier, burst, shared_device, cross_channel_cashout, linked_beneficiary
 FROM queue
 ORDER BY day, queue_rank;

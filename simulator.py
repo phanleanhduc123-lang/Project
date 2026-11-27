@@ -6,14 +6,15 @@ DAY = 86400
 WARMUP_END = 30
 CALIBRATION_END = 60
 END = 90
+TRANSACTION_COUNT = 10_000
 CITIES = ("Ha Noi", "Hai Phong", "Thanh Hoa", "Da Nang", "Ho Chi Minh City")
 
 
 def simulate(seed):
     rng = random.Random(seed)
-    events = []
+    episodes = []
     labels = {}
-    transaction_id = 0
+
     for customer in range(1, 501):
         home = rng.choice(CITIES)
         alternate_city = rng.choice([city for city in CITIES if city != home])
@@ -58,9 +59,21 @@ def simulate(seed):
                 rows = [(timestamp + step * 90, amount, device, ip, city, channel)
                         for step in range(3)]
 
-            if scenario != "routine":
-                labels[day, customer] = scenario
-            for row in rows:
-                transaction_id += 1
-                events.append((transaction_id, customer, *row))
+            episodes.append((day, customer, scenario, rows))
+
+    # Sample whole customer-days so a burst always keeps all of its transactions.
+    rng.shuffle(episodes)
+    events = []
+    for day, customer, scenario, rows in episodes:
+        if len(rows) > TRANSACTION_COUNT - len(events):
+            continue
+        if scenario != "routine":
+            labels[day, customer] = scenario
+        events.extend((customer, *row) for row in rows)
+        if len(events) == TRANSACTION_COUNT:
+            break
+    if len(events) != TRANSACTION_COUNT:
+        raise RuntimeError("Could not generate a complete dataset")
+    events.sort(key=lambda row: (row[1], row[0]))
+    events = [(key, *row) for key, row in enumerate(events, start=1)]
     return events, labels

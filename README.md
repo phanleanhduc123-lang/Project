@@ -1,6 +1,6 @@
 # Transaction Risk Monitoring | SQL & Python
 
-This portfolio project simulates a bank's daily transaction-monitoring workflow. It scores **29,398 synthetic transactions** from 500 customers, groups unusual activity into daily cases, ranks them against a review-capacity limit, and backtests the results against a previous-transaction baseline.
+This portfolio project simulates a bank's daily transaction-monitoring workflow. It generates a fixed dataset of **10,000 synthetic transactions**, reloads that CSV into SQLite and scores every transaction, groups unusual activity into daily cases, ranks them against a review-capacity limit, and backtests the results against a previous-transaction baseline.
 
 ## Results
 
@@ -8,13 +8,13 @@ Seed 42, 30-day holdout, 12 cases per day. Both methods use the same transaction
 
 | Holdout result | Previous-transaction baseline | Behavioral rules |
 |---|---:|---:|
-| Candidate cases | 1,001 | 659 |
-| Assigned within capacity | 360 | 360 |
-| Simulated risk cases detected | 101 | 198 |
-| Precision | 28.06% | 55.00% |
-| Recall | 35.82% | 70.21% |
+| Candidate cases | 601 | 536 |
+| Assigned within capacity | 360 | 356 |
+| Simulated risk cases detected | 68 | 79 |
+| Precision | 18.89% | 22.19% |
+| Recall | 64.15% | 74.53% |
 
-The behavioral rules picked up **63 of 66 rapid-abuse cases** and **75 of 89 shared-device cases**. They detected **60 of 79 account-takeover cases**, versus 79 for the baseline, and missed all 48 low-signal cases within the capped queue. With no cap, they would have caught 227 cases, so the queue limit accounts for 29 of the 84 missed cases at the selected threshold. With a six-case daily cap and a separately calibrated threshold, the pipeline assigned 175 cases and detected 142 (81.14% precision, 50.35% recall).
+The behavioral rules detected **29 of 29 rapid-abuse cases** and **27 of 33 shared-device cases**. The baseline performed better on account takeover, detecting **29 of 29** versus **22 of 29**. With a six-case daily cap and a separately calibrated threshold, the behavioral rules assigned 174 cases and detected 73 (41.95% precision, 68.87% recall).
 
 ## Run the project
 
@@ -25,6 +25,8 @@ python run.py
 python run.py --capacity 6 --out output/capacity-6
 python -m unittest -v
 ```
+
+The default seed reproduces the [10,000-transaction dataset](examples/dataset.zip). The scored CSV contains the same 10,000 transaction IDs and includes history, calibration, and holdout periods. The investigation queue and reported metrics cover the holdout only.
 
 Open **output/dashboard.html** in a browser. Filter by UTC date, customer ID, or queue status. A [one-day dashboard preview](examples/dashboard.html) can be downloaded from GitHub and opened locally. The [sample case queue](examples/case_queue_sample.csv) can be viewed directly in GitHub.
 
@@ -59,6 +61,9 @@ The queue keeps one case per customer per UTC day with `ROW_NUMBER()`. Its repre
 | `sql/history.sql` | Customer lookbacks and burst aggregates |
 | `sql/monitor.sql` | Signal scoring and previous-transaction benchmark |
 | `sql/queue.sql` | Daily case grouping, queue ranking and capacity |
+| `output/transactions.csv` | Source dataset reloaded into SQLite for monitoring |
+| `output/scored_transactions.csv` | All 10,000 transaction IDs with risk scores and individual flags |
+| `output/simulation_labels.csv` | Separate scenario labels for calibration and evaluation |
 | `output/cases.csv` | Ranked cases, assignment status and reason codes |
 | `output/evidence.csv` | Feature values for each assigned case's representative transaction |
 | `output/summary.json` | Calibration sweep, holdout metrics, and per-scenario results |

@@ -9,9 +9,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dashboard import render_dashboard
-from simulator import BASE_TS, CALIBRATION_END, DAY, END, WARMUP_END, simulate
+from simulator import BASE_TS, CALIBRATION_END, DAY, END, TRANSACTION_COUNT, WARMUP_END, simulate
 
 ROOT = Path(__file__).resolve().parent
+TRANSACTION_COLUMNS = ("transaction_id", "customer_id", "ts", "amount_vnd",
+                       "device", "ip", "city", "channel")
 RULES = ("new_device", "new_ip", "new_city", "new_channel",
          "amount_outlier", "burst", "shared_device")
 
@@ -86,6 +88,14 @@ def write_csv(path, columns, rows):
         writer.writerows(rows)
 
 
+def read_transactions(path):
+    with path.open(newline="", encoding="utf-8") as file:
+        reader = csv.reader(file)
+        if tuple(next(reader, ())) != TRANSACTION_COLUMNS:
+            raise ValueError("Unexpected transaction CSV header")
+        return [(*map(int, row[:4]), *row[4:]) for row in reader]
+
+
 def export_cases(connection, cases, output):
     columns = ["day", "customer_id", "transaction_id", "ts", "amount_vnd", "risk_score",
                "scored_events", "queue_rank", "assigned", *RULES, "reasons"]
@@ -115,10 +125,27 @@ def main():
     if args.capacity < 1:
         parser.error("--capacity must be positive")
 
-    transactions, labels = simulate(args.seed)
+    generated, labels = simulate(args.seed)
     args.out.mkdir(parents=True, exist_ok=True)
+    source = args.out / "transactions.csv"
+    write_csv(source, TRANSACTION_COLUMNS,
+              (dict(zip(TRANSACTION_COLUMNS, row)) for row in generated))
+    transactions = read_transactions(source)
+    if len(transactions) != TRANSACTION_COUNT:
+        raise ValueError(f"Expected {TRANSACTION_COUNT} transactions")
+    write_csv(args.out / "simulation_labels.csv", ["day", "customer_id", "scenario"],
+              ({"day": day, "customer_id": customer, "scenario": scenario}
+               for (day, customer), scenario in sorted(labels.items())))
     with closing(sqlite3.connect(":memory:")) as connection:
         build_scores(connection, transactions)
+        scored = connection.execute("""
+            SELECT transaction_id, customer_id, ts, amount_vnd, risk_score,
+                   new_device, new_ip, new_city, new_channel, amount_outlier,
+                   burst, shared_device, baseline_score
+            FROM scored ORDER BY transaction_id
+        """)
+        write_csv(args.out / "scored_transactions.csv",
+                  [column[0] for column in scored.description], (dict(row) for row in scored))
         threshold, calibration = calibrate(connection, labels, args.capacity)
         baseline_threshold, baseline_calibration = calibrate(
             connection, labels, args.capacity, baseline=True)

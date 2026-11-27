@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from validation import analyze_rules
 from investigations import export_investigations
 from dashboard import render_dashboard
 from simulator import BASE_TS, CALIBRATION_END, DAY, END, TRANSACTION_COUNT, WARMUP_END, simulate
@@ -16,8 +17,10 @@ ROOT = Path(__file__).resolve().parent
 TRANSACTION_COLUMNS = ("transaction_id", "customer_id", "ts", "amount_vnd",
                        "device", "ip", "city", "channel", "instrument", "operation",
                        "beneficiary", "merchant", "terminal")
-RULES = ("new_device", "new_ip", "new_city", "new_channel",
-         "amount_outlier", "burst", "shared_device", "cross_channel_cashout", "linked_beneficiary")
+WEIGHTS = {"new_device": 2, "new_ip": 1, "new_city": 2, "new_channel": 1,
+           "amount_outlier": 3, "burst": 4, "shared_device": 4,
+           "cross_channel_cashout": 6, "linked_beneficiary": 4}
+RULES = tuple(WEIGHTS)
 
 
 def read_sql(name):
@@ -167,6 +170,8 @@ def main():
                 queue(connection, CALIBRATION_END, END, threshold, len(transactions)),
                 labels, CALIBRATION_END, END),
         }
+        summary["sensitivity"] = analyze_rules(connection, labels, threshold, args.capacity,
+                                                WEIGHTS, queue, write_csv, args.out)
         export_investigations(connection, labels, args.out, args.seed, RULES, write_csv)
         export_cases(connection, cases, args.out)
     (args.out / "dashboard.html").write_text(render_dashboard(cases, summary), encoding="utf-8")

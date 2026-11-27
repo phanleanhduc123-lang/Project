@@ -4,6 +4,14 @@ Investigate 10,000 simulated transactions across Mobile Banking (3,261), Interne
 
 **[Download the dataset and offline investigation workspace](examples/dataset.zip)**. Extract the archive and open `investigations.html` in a browser. Select a case to inspect the customer timeline, previous average amount, payee history and prior transactions linked by device or beneficiary. Record a disposition and rationale to reveal the simulated case label. Notes are saved in that browser when local storage is available.
 
+![Holdout detection by scenario](reports/holdout.png)
+
+## Portfolio walkthrough
+
+1. [Inspect three case files](reports/casebook.md), including a legitimate lookalike. Each table uses original transaction IDs and UTC timestamps.
+2. [Read the holdout report](reports/review_findings.md) for case recovery, false alerts and nine single-rule sensitivity runs.
+3. Open `investigations.html` from the download. Search by representative transaction ID or customer ID, inspect the timeline, then save a disposition. Each revision records its UTC timestamp. Export the review history as JSON for handover.
+
 ## Three investigations from the default run
 
 | Representative transaction | Evidence visible to the reviewer | Suggested disposition |

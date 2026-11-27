@@ -22,8 +22,10 @@ def export_investigations(connection, labels, output, seed, rules, write_csv):
         end = BASE_TS + (day + 1) * DAY
         timeline = [dict(id=r["transaction_id"], ts=r["ts"], channel=r["channel"],
                          amount=r["amount_vnd"], instrument=r["instrument"], operation=r["operation"],
+                         score=r["risk_score"], flags=[rule for rule in rules if r[rule]],
+                         terminal=r["terminal"], device=r["device"], ip=r["ip"],
                          party=r["beneficiary"] or r["merchant"] or r["terminal"], city=r["city"])
-                    for r in histories[customer] if end - 30 * DAY <= r["ts"] < end]
+                    for r in histories[customer] if row["ts"] - 30 * DAY <= r["ts"] < end]
         peers = connection.execute("""
             SELECT transaction_id, customer_id, ts, channel, device, beneficiary FROM transactions
             WHERE customer_id <> ? AND ts >= ? AND (ts,transaction_id) < (?,?)

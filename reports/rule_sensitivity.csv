@@ -1,0 +1,10 @@
+rule,weight,assigned,detected,lost,gained,false_alerts
+new_device,2,184,86,9,0,98
+new_ip,1,200,88,7,0,112
+new_city,2,201,95,0,0,106
+new_channel,1,198,95,0,0,103
+amount_outlier,3,156,94,1,0,62
+burst,4,188,73,22,0,115
+shared_device,4,221,95,0,0,126
+cross_channel_cashout,6,221,95,0,0,126
+linked_beneficiary,4,221,95,0,0,126

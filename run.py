@@ -1,112 +1,82 @@
-"""Generate synthetic transactions, score them in SQLite and export review files."""
+"""Backtest transaction risk rules and export a ranked case queue."""
 import argparse
 import csv
 import json
-import random
 import sqlite3
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from dashboard import render_dashboard
+from simulator import BASE_TS, CALIBRATION_END, DAY, END, WARMUP_END, simulate
+
 ROOT = Path(__file__).resolve().parent
-BASE_TS = 1767225600  # 2026-01-01 00:00 UTC
-CITIES = ("Ha Noi", "Hai Phong", "Thanh Hoa", "Da Nang", "Ho Chi Minh City")
-CHANNELS = ("Mobile", "Web", "ATM")
-RULES = ("device_changed", "ip_changed", "city_changed", "channel_changed",
-         "rapid_repeat", "high_amount")
+RULES = ("new_device", "new_ip", "new_city", "new_channel",
+         "amount_outlier", "burst", "shared_device")
 
 
-def simulate(seed):
-    rng = random.Random(seed)
-    transactions = []
-    labels = {}
-    for customer in range(1, 501):
-        home = rng.choice(CITIES)
-        device = f"D{customer:04d}-A"
-        ip = f"192.0.2.{1 + (customer - 1) % 254}"
-        timestamp = BASE_TS + rng.randrange(86400)
-        for index in range(24):
-            transaction_id = len(transactions) + 1
-            scenario = "routine"
-            timestamp += rng.randint(1800, 172800)
-            row = [transaction_id, customer, timestamp,
-                   10_000 * int(rng.lognormvariate(4.4, 0.85) + 1),
-                   device, ip, home, rng.choices(CHANNELS, (85, 10, 5))[0]]
-            if index > 0:
-                roll = rng.random()
-                if roll < 0.008:
-                    scenario = "account_takeover"
-                    row[3:] = [rng.randrange(12, 35) * 1_000_000,
-                               f"D{customer:04d}-X", "203.0.113.55",
-                               rng.choice([city for city in CITIES if city != home]), "Web"]
-                elif roll < 0.015:
-                    scenario = "rapid_abuse"
-                    timestamp = transactions[-1][2] + rng.randint(1, 300)
-                    row[2:4] = [timestamp, rng.randrange(3, 16) * 1_000_000]
-                elif roll < 0.022:
-                    scenario = "low_signal_abuse"
-                    row[3] = rng.randrange(4, 10) * 1_000_000
-                elif roll < 0.05:
-                    # Legitimate changes can also trigger alerts.
-                    scenario = "legitimate_travel"
-                    row[5:7] = ["198.51.100.20",
-                                rng.choice([city for city in CITIES if city != home])]
-                elif roll < 0.07:
-                    scenario = "legitimate_large_payment"
-                    row[3] = rng.randrange(10, 28) * 1_000_000
-            transactions.append(tuple(row))
-            labels[transaction_id] = scenario
-    return transactions, labels
+def read_sql(name):
+    return (ROOT / "sql" / name).read_text(encoding="utf-8")
 
 
-def score(transactions, review_threshold, high_threshold):
-    sql = (ROOT / "sql" / "monitor.sql").read_text(encoding="utf-8")
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.row_factory = sqlite3.Row
-        connection.execute("""
-            CREATE TABLE transactions (
-                transaction_id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL,
-                ts INTEGER NOT NULL, amount_vnd INTEGER NOT NULL,
-                device TEXT NOT NULL, ip TEXT NOT NULL, city TEXT NOT NULL,
-                channel TEXT NOT NULL
-            )
-        """)
-        connection.executemany("INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                               transactions)
-        return [dict(row) for row in connection.execute(sql, {
-            "velocity_seconds": 300, "high_amount_vnd": 10_000_000,
-            "review_threshold": review_threshold, "high_threshold": high_threshold,
-        })]
+def build_scores(connection, transactions):
+    connection.row_factory = sqlite3.Row
+    connection.executescript("""
+        CREATE TABLE transactions (
+            transaction_id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL,
+            ts INTEGER NOT NULL, amount_vnd INTEGER NOT NULL, device TEXT NOT NULL,
+            ip TEXT NOT NULL, city TEXT NOT NULL, channel TEXT NOT NULL
+        );
+        CREATE INDEX customer_time ON transactions(customer_id, ts, transaction_id);
+        CREATE INDEX device_time ON transactions(device, ts, transaction_id);
+    """)
+    connection.executemany("INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                           transactions)
+    connection.executescript(read_sql("history.sql"))
+    connection.execute("CREATE TEMP TABLE scored AS " + read_sql("monitor.sql"))
+    connection.execute("CREATE INDEX scored_time ON scored(ts)")
 
 
-def evaluate(scored, labels):
-    outcomes = Counter()
-    scenarios = {}
-    for row in scored:
-        scenario = labels[row["transaction_id"]]
-        injected = scenario in {"account_takeover", "rapid_abuse", "low_signal_abuse"}
-        alerted = row["severity"] != "None"
-        outcomes[injected, alerted] += 1
-        counts = scenarios.setdefault(scenario, {"transactions": 0, "alerts": 0})
-        counts["transactions"] += 1
-        counts["alerts"] += alerted
-    tp, fp = outcomes[True, True], outcomes[False, True]
-    fn, tn = outcomes[True, False], outcomes[False, False]
+def queue(connection, start, end, threshold, capacity, baseline=False):
+    return [dict(row) for row in connection.execute(read_sql("queue.sql"), {
+        "base_ts": BASE_TS, "start_ts": BASE_TS + start * DAY,
+        "end_ts": BASE_TS + end * DAY, "threshold": threshold, "capacity": capacity,
+        "baseline": baseline,
+    })]
+
+
+def evaluate(cases, labels, start, end):
+    actual = {key: scenario for key, scenario in labels.items() if start <= key[0] < end}
+    assigned = {(row["day"], row["customer_id"]) for row in cases if row["assigned"]}
+    detected = assigned & actual.keys()
+    by_scenario = Counter(actual.values())
+    hits = Counter(actual[key] for key in detected)
     return {
-        "transactions": len(scored),
-        "alerts": tp + fp,
-        "alert_rate": round((tp + fp) / len(scored), 4),
-        "severity_counts": dict(Counter(row["severity"] for row in scored)),
-        "true_positive": tp, "false_positive": fp, "false_negative": fn, "true_negative": tn,
-        "precision": round(tp / (tp + fp), 4) if tp + fp else None,
-        "recall": round(tp / (tp + fn), 4) if tp + fn else None,
-        "signals_among_alerts": {
-            rule: sum(row[rule] for row in scored if row["severity"] != "None")
-            for rule in RULES
-        },
-        "scenarios": scenarios,
+        "candidates": len(cases),
+        "assigned": len(assigned),
+        "capacity_overflow": len(cases) - len(assigned),
+        "true_positives": len(detected),
+        "false_positives": len(assigned - actual.keys()),
+        "missed": len(actual) - len(detected),
+        "precision": round(len(detected) / len(assigned), 4) if assigned else None,
+        "recall": round(len(detected) / len(actual), 4) if actual else None,
+        "scenarios": {key: {"total": by_scenario[key], "detected": hits[key]}
+                      for key in sorted(by_scenario)},
     }
+
+
+def calibrate(connection, labels, capacity, baseline=False):
+    max_score = 10 if baseline else 17
+    runs = []
+    for threshold in range(1, max_score + 1):
+        cases = queue(connection, WARMUP_END, CALIBRATION_END, threshold, capacity, baseline)
+        runs.append({"threshold": threshold,
+                     **evaluate(cases, labels, WARMUP_END, CALIBRATION_END)})
+    # Maximize detected cases, breaking ties with fewer reviews and a higher floor.
+    best = max(runs, key=lambda row: (
+        row["true_positives"], -row["assigned"], row["threshold"]))
+    return best["threshold"], runs
 
 
 def write_csv(path, columns, rows):
@@ -116,32 +86,59 @@ def write_csv(path, columns, rows):
         writer.writerows(rows)
 
 
+def export_cases(connection, cases, output):
+    columns = ["day", "customer_id", "transaction_id", "ts", "amount_vnd", "risk_score",
+               "scored_events", "queue_rank", "assigned", *RULES, "reasons"]
+    evidence_ids = [case["transaction_id"] for case in cases if case["assigned"]]
+    for case in cases:
+        case["ts"] = datetime.fromtimestamp(case["ts"], timezone.utc).isoformat()
+        case["reasons"] = "|".join(rule for rule in RULES if case[rule])
+    write_csv(output / "cases.csv", columns, cases)
+
+    # Full feature context for the representative transaction of each assigned case.
+    connection.execute("CREATE TEMP TABLE evidence_ids (id INTEGER PRIMARY KEY)")
+    connection.executemany("INSERT INTO evidence_ids VALUES (?)", [(key,) for key in evidence_ids])
+    evidence = connection.execute("""
+        SELECT s.* FROM scored s JOIN evidence_ids e ON e.id = s.transaction_id
+        ORDER BY s.ts, s.transaction_id
+    """)
+    write_csv(output / "evidence.csv", [column[0] for column in evidence.description],
+              (dict(row) for row in evidence))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--review-threshold", type=int, default=4)
-    parser.add_argument("--high-threshold", type=int, default=7)
+    parser.add_argument("--capacity", type=int, default=12, help="Cases per UTC day")
     parser.add_argument("--out", type=Path, default=ROOT / "output")
     args = parser.parse_args()
-    if not 1 <= args.review_threshold < args.high_threshold <= 10:
-        parser.error("Require 1 <= review threshold < high threshold <= 10.")
+    if args.capacity < 1:
+        parser.error("--capacity must be positive")
 
     transactions, labels = simulate(args.seed)
-    scored = score(transactions, args.review_threshold, args.high_threshold)
-    summary = evaluate(scored, labels)
-    summary.update(seed=args.seed, review_threshold=args.review_threshold,
-                   high_threshold=args.high_threshold, velocity_seconds=300,
-                   high_amount_vnd=10_000_000)
     args.out.mkdir(parents=True, exist_ok=True)
-    for row in scored:
-        row["ts"] = datetime.fromtimestamp(row["ts"], timezone.utc).isoformat()
-        row["reasons"] = "|".join(rule for rule in RULES if row[rule])
-    alerts = sorted((row for row in scored if row["severity"] != "None"),
-                    key=lambda row: (-row["risk_score"], row["ts"], row["transaction_id"]))
-    write_csv(args.out / "scored_transactions.csv", list(scored[0]), scored)
-    write_csv(args.out / "alerts.csv", list(scored[0]), alerts)
-    write_csv(args.out / "simulation_labels.csv", ["transaction_id", "scenario"],
-              ({"transaction_id": key, "scenario": value} for key, value in labels.items()))
+    with closing(sqlite3.connect(":memory:")) as connection:
+        build_scores(connection, transactions)
+        threshold, calibration = calibrate(connection, labels, args.capacity)
+        baseline_threshold, baseline_calibration = calibrate(
+            connection, labels, args.capacity, baseline=True)
+        baseline_cases = queue(connection, CALIBRATION_END, END, baseline_threshold,
+                               args.capacity, baseline=True)
+        cases = queue(connection, CALIBRATION_END, END, threshold, args.capacity)
+        summary = {
+            "seed": args.seed, "transactions": len(transactions),
+            "daily_capacity": args.capacity, "selected_threshold": threshold,
+            "calibration": calibration,
+            "baseline_threshold": baseline_threshold,
+            "baseline_calibration": baseline_calibration,
+            "baseline_holdout": evaluate(baseline_cases, labels, CALIBRATION_END, END),
+            "holdout": evaluate(cases, labels, CALIBRATION_END, END),
+            "holdout_without_capacity_limit": evaluate(
+                queue(connection, CALIBRATION_END, END, threshold, len(transactions)),
+                labels, CALIBRATION_END, END),
+        }
+        export_cases(connection, cases, args.out)
+    (args.out / "dashboard.html").write_text(render_dashboard(cases, summary), encoding="utf-8")
     result = json.dumps(summary, indent=2) + "\n"
     (args.out / "summary.json").write_text(result, encoding="utf-8")
     print(result, end="")
